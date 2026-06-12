@@ -12,6 +12,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { ReactFlow, Background, Controls, Node, Edge } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import dagre from 'dagre';
 
 // --- Interfaces ---
 interface Stage { name: string; status: "pending" | "active" | "completed"; }
@@ -110,6 +111,7 @@ export default function ProjectPage() {
               id: `e-${idx}`,
               source: sourceNode.id,
               target: targetNode.id,
+              type: 'smoothstep',
               animated: true,
               style: { stroke: '#4caf50', strokeWidth: 2 }
             });
@@ -118,20 +120,75 @@ export default function ProjectPage() {
       });
     }
 
-    // Fallback: If no edges could be parsed, just connect them sequentially so it doesn't look broken
+    // Fallback 1: If no edges could be parsed at all, just connect them sequentially
     if (edges.length === 0 && nodes.length > 1) {
       for (let i = 0; i < nodes.length - 1; i++) {
         edges.push({
           id: `e-fallback-${i}`,
           source: nodes[i].id,
           target: nodes[i+1].id,
+          type: 'smoothstep',
           animated: true,
           style: { stroke: '#888', strokeWidth: 1, strokeDasharray: '5 5' }
         });
       }
     }
+
+    // Fallback 2: Connect orphaned/isolated nodes to the main graph
+    const connectedNodeIds = new Set<string>();
+    edges.forEach(e => {
+      connectedNodeIds.add(e.source);
+      connectedNodeIds.add(e.target);
+    });
+
+    const coreNode = nodes.find(n => connectedNodeIds.has(n.id)) || nodes[0];
     
-    return { archNodes: nodes, archEdges: edges };
+    if (coreNode) {
+      nodes.forEach((node, idx) => {
+        if (!connectedNodeIds.has(node.id) && node.id !== coreNode.id) {
+          const nameLower = node.id.toLowerCase();
+          const isIngress = nameLower.includes('gateway') || nameLower.includes('cdn') || nameLower.includes('load balancer') || nameLower.includes('proxy');
+          
+          edges.push({
+            id: `e-isolated-${idx}`,
+            source: isIngress ? node.id : coreNode.id,
+            target: isIngress ? coreNode.id : node.id,
+            type: 'smoothstep',
+            animated: true,
+            style: { stroke: '#2196f3', strokeWidth: 1.5, strokeDasharray: '4 4' } // Blue dashed lines for inferred connections
+          });
+        }
+      });
+    }
+    
+    // Layout with Dagre
+    const dagreGraph = new dagre.graphlib.Graph();
+    dagreGraph.setDefaultEdgeLabel(() => ({}));
+    dagreGraph.setGraph({ rankdir: 'TB', ranksep: 120, nodesep: 150 });
+    
+    nodes.forEach((node) => {
+      dagreGraph.setNode(node.id, { width: 250, height: 100 });
+    });
+    edges.forEach((edge) => {
+      dagreGraph.setEdge(edge.source, edge.target);
+    });
+    
+    dagre.layout(dagreGraph);
+    
+    const layoutedNodes = nodes.map((node) => {
+      const nodeWithPosition = dagreGraph.node(node.id);
+      return {
+        ...node,
+        targetPosition: 'top' as any,
+        sourcePosition: 'bottom' as any,
+        position: {
+          x: nodeWithPosition.x - 250 / 2,
+          y: nodeWithPosition.y - 100 / 2,
+        },
+      };
+    });
+    
+    return { archNodes: layoutedNodes, archEdges: edges };
   }, [project]);
 
   if (error) return <div className="min-h-screen flex items-center justify-center bg-background"><div className="p-8 border border-destructive bg-destructive/10 rounded-2xl text-center"><XCircle className="w-16 h-16 text-destructive mx-auto mb-4" /><h2 className="text-2xl font-bold mb-2">Processing Failed</h2><p>{error}</p></div></div>;
