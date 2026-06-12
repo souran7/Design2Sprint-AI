@@ -96,7 +96,41 @@ export default function ProjectPage() {
       style: { background: '#1e1e1e', color: 'white', border: '1px solid #333', borderRadius: '8px', padding: '10px' }
     }));
     const edges: Edge[] = [];
-    // Just mapping nodes sequentially for visual layout if no explicit dependency graph
+    
+    // First attempt: try to parse AI generated relationships
+    if (sysDesign?.service_relationships && Array.isArray(sysDesign.service_relationships)) {
+      sysDesign.service_relationships.forEach((rel: string, idx: number) => {
+        const parts = rel.split('->').map((s: string) => s.trim());
+        if (parts.length >= 2) {
+          const sourceNode = nodes.find(n => n.id.toLowerCase().includes(parts[0].toLowerCase()) || parts[0].toLowerCase().includes(n.id.toLowerCase()));
+          const targetNode = nodes.find(n => n.id.toLowerCase().includes(parts[1].toLowerCase()) || parts[1].toLowerCase().includes(n.id.toLowerCase()));
+          
+          if (sourceNode && targetNode) {
+            edges.push({
+              id: `e-${idx}`,
+              source: sourceNode.id,
+              target: targetNode.id,
+              animated: true,
+              style: { stroke: '#4caf50', strokeWidth: 2 }
+            });
+          }
+        }
+      });
+    }
+
+    // Fallback: If no edges could be parsed, just connect them sequentially so it doesn't look broken
+    if (edges.length === 0 && nodes.length > 1) {
+      for (let i = 0; i < nodes.length - 1; i++) {
+        edges.push({
+          id: `e-fallback-${i}`,
+          source: nodes[i].id,
+          target: nodes[i+1].id,
+          animated: true,
+          style: { stroke: '#888', strokeWidth: 1, strokeDasharray: '5 5' }
+        });
+      }
+    }
+    
     return { archNodes: nodes, archEdges: edges };
   }, [project]);
 

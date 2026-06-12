@@ -46,3 +46,19 @@
     font-feature-settings: "rlig" 1, "calt" 1;
   }
 }
+
+/* Fix React Flow Controls hidden by Tailwind */
+.react-flow__controls-button {
+  background-color: white !important;
+  color: black !important;
+  border-bottom: 1px solid #ccc !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+.react-flow__controls-button svg {
+  fill: black !important;
+}
+.react-flow__controls-button:hover {
+  background-color: #f0f0f0 !important;
+}
