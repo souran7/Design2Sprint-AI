@@ -1,0 +1,9 @@
+# Microservices Architecture
+Use this pattern for complex, highly scalable applications with independent business domains.
+Features:
+- Bounded contexts with independent databases.
+- Synchronous communication via REST/gRPC or asynchronous via message brokers.
+- Decentralized governance and polyglot persistence.
+
+Best for: E-commerce, large SaaS, systems requiring independent scaling.
+Worst for: Small CRUD apps, startups with small engineering teams.

@@ -1,0 +1,9 @@
+# CQRS (Command Query Responsibility Segregation)
+Use this pattern when there is a massive disparity between read and write workloads, or when reads require highly denormalized, complex query views.
+Features:
+- Separate Read and Write models (and usually separate databases).
+- Write model handles complex domain logic and validation.
+- Read model uses materialized views, Elasticsearch, or NoSQL for lightning-fast queries.
+
+Best for: High-traffic reporting dashboards, complex search systems, event-sourced systems.
+Worst for: Simple CRUD domains with low traffic.

@@ -1,0 +1,2238 @@
+# Project Context: backend
+
+## Directory Structure
+```text
+backend/
+    .env
+    .env.example
+    requirements.txt
+    reset_db.py
+app/
+    main.py
+    ai/
+        providers/
+            base_provider.py
+            claude_provider.py
+            gemini_provider.py
+            openai_provider.py
+    api/
+        __init__.py
+        endpoints.py
+    knowledge/
+        architecture_patterns/
+            cqrs.txt
+            event_driven.txt
+            microservices.txt
+    models/
+        database.py
+        models.py
+    schemas/
+        agile_schema.py
+        enterprise_schema.py
+        schemas.py
+    services/
+        agile_generator.py
+        api_inference_service.py
+        architecture_service.py
+        complexity_analysis_service.py
+        db_schema_inference_service.py
+        dependency_graph_service.py
+        domain_modeling_service.py
+        enterprise_blueprint_service.py
+        image_processing_service.py
+        jira_export_service.py
+        observability_service.py
+        operating_model_service.py
+        rbac_modeling_service.py
+        reasoning_validation_service.py
+        semantic_mapper.py
+        ui_analysis_service.py
+        visual_reasoning_service.py
+        workflow_inference_service.py
+    vision/
+    worker/
+        celery.py
+        progress.py
+        tasks.py
+uploads/
+```
+
+## File Contents
+
+### `.env`
+```text
+
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/design2sprint
+CELERY_BROKER_URL=redis://localhost:6379/0
+CELERY_RESULT_BACKEND=redis://localhost:6379/0
+GEMINI_API_KEY=AQ.Ab8RN6Kyo97QzJRAqOHPij52CvxQfYjuSEabNHap-3fXttGZ5Q
+```
+
+### `.env.example`
+```example
+GEMINI_API_KEY=your_GEMINI_API_KEY_api_key_here
+DATABASE_URL=postgresql://postgres:password@localhost:5432/design2sprint
+CELERY_BROKER_URL=redis://localhost:6379/0
+CELERY_RESULT_BACKEND=redis://localhost:6379/0
+
+```
+
+### `requirements.txt`
+```txt
+fastapi==0.104.1
+uvicorn==0.24.0.post1
+sqlalchemy==2.0.23
+psycopg2-binary
+alembic==1.12.1
+celery==5.3.4
+redis==5.0.1
+opencv-python-headless==4.8.1.78
+pytesseract==0.3.10
+python-multipart==0.0.6
+httpx==0.25.1
+pydantic==2.5.2
+pydantic-settings==2.1.0
+python-dotenv==1.0.0
+google-generativeai
+
+```
+
+### `reset_db.py`
+```py
+from app.models.database import engine, Base
+from app.models.models import Project, DesignFile, AgileArtifact
+import logging
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+def reset_database():
+    """Drops all tables and recreates them with the latest schema."""
+    logger.info("Dropping all existing database tables...")
+    Base.metadata.drop_all(bind=engine)
+    
+    logger.info("Recreating database tables...")
+    Base.metadata.create_all(bind=engine)
+    
+    logger.info("Database reset successfully completed.")
+
+if __name__ == "__main__":
+    reset_database()
+
+```
+
+### `app\main.py`
+```py
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from app.api import router as api_router
+from app.models.database import Base, engine
+
+# Create tables
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(
+    title="Design2Sprint AI API",
+    description="API for extracting UI components from designs and generating agile stories",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(api_router, prefix="/api")
+
+@app.get("/")
+async def root():
+    return {"message": "Design2Sprint AI API is running"}
+
+```
+
+### `app\ai\providers\base_provider.py`
+```py
+from abc import ABC, abstractmethod
+from typing import Union, TypeVar, Type, Optional
+from pydantic import BaseModel
+from app.schemas.enterprise_schema import ProjectContext
+
+T = TypeVar('T', bound=BaseModel)
+
+class BaseAIProvider(ABC):
+    @abstractmethod
+    async def generate_pydantic_async(
+        self, 
+        prompt: Union[str, list], 
+        schema: Type[T],
+        context: ProjectContext,
+        stage_name: str,
+        retries: int = 2
+    ) -> Optional[T]:
+        """Generate a validated Pydantic model response from the given prompt."""
+        pass
+
+```
+
+### `app\ai\providers\claude_provider.py`
+```py
+import os
+import logging
+from typing import Union, TypeVar, Type, Optional
+from pydantic import BaseModel
+from .base_provider import BaseAIProvider
+from app.schemas.enterprise_schema import ProjectContext
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar('T', bound=BaseModel)
+
+class ClaudeProvider(BaseAIProvider):
+    """
+    Shell implementation for Anthropic Claude.
+    """
+    def __init__(self, model_name: str = "claude-3-5-sonnet-20240620"):
+        self.model_name = model_name
+        self.is_configured = bool(os.getenv("ANTHROPIC_API_KEY"))
+
+    async def generate_pydantic_async(
+        self, 
+        prompt: Union[str, list], 
+        schema: Type[T],
+        context: ProjectContext,
+        stage_name: str,
+        retries: int = 2
+    ) -> Optional[T]:
+        
+        if not self.is_configured:
+            logger.error("ANTHROPIC_API_KEY missing. Cannot execute pipeline.")
+            return None
+            
+        logger.info(f"[{stage_name}] Executing Claude Provider with model {self.model_name}")
+        return None
+
+```
+
+### `app\ai\providers\gemini_provider.py`
+```py
+import os
+import json
+import time
+import logging
+from typing import Dict, Any, Union, TypeVar, Type, Optional
+from dotenv import load_dotenv
+import google.generativeai as genai
+from pydantic import BaseModel, ValidationError
+from .base_provider import BaseAIProvider
+from app.services.observability_service import ObservabilityService
+from app.schemas.enterprise_schema import ProjectContext
+
+load_dotenv()
+logger = logging.getLogger(__name__)
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
+else:
+    logger.warning("GEMINI_API_KEY is not set.")
+
+T = TypeVar('T', bound=BaseModel)
+
+class GeminiProvider(BaseAIProvider):
+    def __init__(self, model_name: str = "gemini-2.5-flash"):
+        self.model_name = model_name
+        self.is_configured = bool(GEMINI_API_KEY)
+        if self.is_configured:
+            self.model = genai.GenerativeModel(self.model_name)
+
+    def clean_json_response(self, text: str) -> str:
+        text = text.strip()
+        if text.startswith("```json"):
+            text = text[7:]
+        elif text.startswith("```"):
+            text = text[3:]
+        if text.endswith("```"):
+            text = text[:-3]
+        return text.strip()
+
+    async def generate_pydantic_async(
+        self, 
+        prompt: Union[str, list], 
+        schema: Type[T],
+        context: ProjectContext,
+        stage_name: str,
+        retries: int = 5
+    ) -> Optional[T]:
+        
+        # Override caller's low retry count to prevent failure during heavy rate limiting
+        retries = max(retries, 10)
+        
+        if not self.is_configured:
+            logger.error("GEMINI_API_KEY missing. Cannot execute pipeline.")
+            return None
+
+        start_time = ObservabilityService.track_stage_start(stage_name)
+        parsing_failures = 0
+        last_error = None
+        
+        # Generation config to force JSON
+        config = genai.GenerationConfig(
+            response_mime_type="application/json"
+        )
+        
+        # Inject schema structure into prompt if it's a list
+        schema_json = schema.model_json_schema()
+        schema_instruction = f"IMPORTANT: You must return strict JSON matching this schema exactly:\n{json.dumps(schema_json, indent=2)}"
+        
+        if isinstance(prompt, list):
+            prompt.insert(0, schema_instruction)
+        else:
+            prompt = f"{schema_instruction}\n\n{prompt}"
+
+        for attempt in range(retries + 1):
+            try:
+                response = await self.model.generate_content_async(prompt, generation_config=config)
+                clean_text = self.clean_json_response(response.text)
+                
+                parsed_data = json.loads(clean_text)
+                validated_model = schema.model_validate(parsed_data)
+                
+                # Success
+                ObservabilityService.track_stage_end(
+                    context=context,
+                    stage_name=stage_name,
+                    start_time=start_time,
+                    model_used=self.model_name,
+                    token_estimate=len(str(prompt)) // 4,
+                    retries=attempt,
+                    parsing_failures=parsing_failures
+                )
+                return validated_model
+                
+            except json.JSONDecodeError as e:
+                parsing_failures += 1
+                last_error = f"JSON Decode Error: {str(e)}"
+                logger.warning(f"[{stage_name}] JSON Decode failed on attempt {attempt+1}. Retrying...")
+                
+            except ValidationError as e:
+                parsing_failures += 1
+                last_error = f"Pydantic Validation Error: {str(e)}"
+                logger.warning(f"[{stage_name}] Schema validation failed on attempt {attempt+1}: {str(e)}. Retrying...")
+                
+                # Append the specific validation error to the prompt for the next try
+                if isinstance(prompt, list):
+                    prompt.append(f"PREVIOUS ATTEMPT FAILED SCHEMA VALIDATION: {str(e)}\nFIX IT.")
+                else:
+                    prompt += f"\nPREVIOUS ATTEMPT FAILED SCHEMA VALIDATION: {str(e)}\nFIX IT."
+
+            except Exception as e:
+                error_msg = str(e)
+                if "429" in error_msg and ("Quota exceeded" in error_msg or "rate limit" in error_msg.lower()):
+                    import re
+                    import asyncio
+                    match = re.search(r"Please retry in ([\d\.]+)s", error_msg)
+                    if match:
+                        sleep_time = float(match.group(1)) + 2.0  # Add 2 seconds buffer
+                    else:
+                        sleep_time = 45.0  # fallback
+                    logger.warning(f"[{stage_name}] 429 Quota Exceeded. Sleeping for {sleep_time:.1f}s before retrying (Attempt {attempt+1})...")
+                    await asyncio.sleep(sleep_time)
+                    continue  # Try again
+
+                last_error = error_msg
+                logger.error(f"[{stage_name}] API Error: {error_msg}")
+                break
+
+        # If we exhausted retries
+        ObservabilityService.track_stage_end(
+            context=context,
+            stage_name=stage_name,
+            start_time=start_time,
+            model_used=self.model_name,
+            token_estimate=len(str(prompt)) // 4,
+            retries=retries,
+            parsing_failures=parsing_failures,
+            error=last_error
+        )
+        return None
+
+```
+
+### `app\ai\providers\openai_provider.py`
+```py
+import os
+import logging
+from typing import Union, TypeVar, Type, Optional
+from pydantic import BaseModel
+from .base_provider import BaseAIProvider
+from app.schemas.enterprise_schema import ProjectContext
+from app.services.observability_service import ObservabilityService
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar('T', bound=BaseModel)
+
+class OpenAIProvider(BaseAIProvider):
+    """
+    Shell implementation for OpenAI structured outputs via `response_format={"type": "json_schema"}`.
+    Currently a placeholder mapping to comply with the BaseAIProvider interface.
+    """
+    def __init__(self, model_name: str = "gpt-4o"):
+        self.model_name = model_name
+        self.is_configured = bool(os.getenv("OPENAI_API_KEY"))
+
+    async def generate_pydantic_async(
+        self, 
+        prompt: Union[str, list], 
+        schema: Type[T],
+        context: ProjectContext,
+        stage_name: str,
+        retries: int = 2
+    ) -> Optional[T]:
+        
+        if not self.is_configured:
+            logger.error("OPENAI_API_KEY missing. Cannot execute pipeline.")
+            return None
+            
+        # Placeholder for OpenAI specific implementation
+        logger.info(f"[{stage_name}] Executing OpenAI Provider with model {self.model_name}")
+        return None
+
+```
+
+### `app\api\__init__.py`
+```py
+from fastapi import APIRouter
+from app.api.endpoints import router as endpoints_router
+
+router = APIRouter()
+router.include_router(endpoints_router)
+
+```
+
+### `app\api\endpoints.py`
+```py
+import os
+import shutil
+from uuid import UUID
+from typing import List
+from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, Request
+from sqlalchemy.orm import Session
+from app.models.database import get_db
+from app.models.models import Project, DesignFile, AgileArtifact
+from app.schemas.schemas import ProjectResponse, UploadResponse, AgileArtifactSchema, ProjectStatusResponse
+from app.worker.tasks import process_design_files
+
+router = APIRouter()
+
+UPLOAD_DIR = os.path.join(os.getcwd(), "uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+@router.post("/upload", response_model=UploadResponse)
+async def upload_designs(files: List[UploadFile] = File(...), db: Session = Depends(get_db)):
+    if not files:
+        raise HTTPException(status_code=400, detail="No files uploaded")
+
+    # Create a new project
+    project = Project(name=f"Project {len(files)} files")
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+
+    file_records = []
+    file_paths = []
+    
+    for file in files:
+        file_path = os.path.join(UPLOAD_DIR, f"{project.id}_{file.filename}")
+        with open(file_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        
+        design_file = DesignFile(
+            project_id=project.id,
+            filename=file.filename,
+            file_path=file_path
+        )
+        db.add(design_file)
+        file_records.append(design_file)
+        file_paths.append(file_path)
+
+    db.commit()
+
+    # Trigger Celery task
+    process_design_files.delay(str(project.id), file_paths)
+
+    return UploadResponse(project_id=project.id, message="Upload successful, processing started")
+
+@router.get("/project/{project_id}")
+def get_project(project_id: UUID, db: Session = Depends(get_db)):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # In legacy schemas we parsed this out, but now we just return the massive blueprint JSON directly.
+    return {
+        "id": project.id,
+        "name": project.name,
+        "status": project.status,
+        "created_at": project.created_at,
+        "enterprise_blueprint": project.enterprise_blueprint
+    }
+
+@router.get("/project/{project_id}/status", response_model=ProjectStatusResponse)
+def get_project_status(project_id: UUID, db: Session = Depends(get_db)):
+    from app.worker.progress import redis_client, PIPELINE_STAGES
+    import json
+    
+    if redis_client:
+        data = redis_client.get(f"progress:{project_id}")
+        if data:
+            return json.loads(data)
+            
+    # Fallback to DB
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+        
+    stages_data = [{"name": s, "status": "completed" if project.status == "completed" else "pending"} for s in PIPELINE_STAGES]
+    
+    return ProjectStatusResponse(
+        project_id=str(project.id),
+        status=project.status,
+        progress=100 if project.status == "completed" else 0,
+        current_stage="Completed" if project.status == "completed" else "Pending",
+        stages=stages_data,
+        error_message=None
+    )
+
+@router.get("/project/{project_id}/stream")
+async def stream_project_status(project_id: UUID, request: Request, db: Session = Depends(get_db)):
+    from sse_starlette.sse import EventSourceResponse
+    from app.worker.progress import redis_client
+    import json
+    import asyncio
+
+    async def event_generator():
+        last_progress = -1
+        while True:
+            if await request.is_disconnected():
+                break
+
+            if redis_client:
+                data = redis_client.get(f"progress:{project_id}")
+                if data:
+                    parsed = json.loads(data)
+                    current_progress = parsed.get("progress", 0)
+                    
+                    if current_progress != last_progress:
+                        last_progress = current_progress
+                        yield {"data": data}
+                    
+                    if current_progress >= 100 or parsed.get("status") in ["error", "failed"]:
+                        break
+                else:
+                    # Fallback to DB if redis key is gone
+                    project = db.query(Project).filter(Project.id == project_id).first()
+                    if project and project.status in ["completed", "failed"]:
+                        fallback_data = json.dumps({
+                            "project_id": str(project.id),
+                            "status": project.status,
+                            "progress": 100 if project.status == "completed" else 0,
+                            "current_stage": "Completed" if project.status == "completed" else "Failed",
+                            "stages": [{"name": s, "status": "completed" if project.status == "completed" else "pending"} for s in PIPELINE_STAGES]
+                        })
+                        yield {"data": fallback_data}
+                        break
+            
+            await asyncio.sleep(0.5)
+
+    return EventSourceResponse(event_generator())
+
+```
+
+### `app\knowledge\architecture_patterns\cqrs.txt`
+```txt
+# CQRS (Command Query Responsibility Segregation)
+Use this pattern when there is a massive disparity between read and write workloads, or when reads require highly denormalized, complex query views.
+Features:
+- Separate Read and Write models (and usually separate databases).
+- Write model handles complex domain logic and validation.
+- Read model uses materialized views, Elasticsearch, or NoSQL for lightning-fast queries.
+
+Best for: High-traffic reporting dashboards, complex search systems, event-sourced systems.
+Worst for: Simple CRUD domains with low traffic.
+
+```
+
+### `app\knowledge\architecture_patterns\event_driven.txt`
+```txt
+# Event-Driven Architecture
+Use this pattern for systems requiring high decoupling, real-time data processing, or complex asynchronous workflows.
+Features:
+- Event producers and consumers decoupled via Event Bus (Kafka, RabbitMQ, EventBridge).
+- Fire-and-forget messaging.
+- Eventual consistency.
+
+Best for: Real-time analytics, complex multi-system workflows (e.g., Order Processing), IoT data ingestion.
+Worst for: Strict synchronous transactional systems (e.g., immediate banking transfers).
+
+```
+
+### `app\knowledge\architecture_patterns\microservices.txt`
+```txt
+# Microservices Architecture
+Use this pattern for complex, highly scalable applications with independent business domains.
+Features:
+- Bounded contexts with independent databases.
+- Synchronous communication via REST/gRPC or asynchronous via message brokers.
+- Decentralized governance and polyglot persistence.
+
+Best for: E-commerce, large SaaS, systems requiring independent scaling.
+Worst for: Small CRUD apps, startups with small engineering teams.
+
+```
+
+### `app\models\database.py`
+```py
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker, declarative_base
+from dotenv import load_dotenv
+
+load_dotenv()
+
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:password@localhost:5432/design2sprint")
+
+engine = create_engine(DATABASE_URL)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+Base = declarative_base()
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+```
+
+### `app\models\models.py`
+```py
+import uuid
+from sqlalchemy import Column, String, DateTime, ForeignKey
+from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.orm import relationship
+from datetime import datetime
+from app.models.database import Base
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name = Column(String, nullable=False)
+    status = Column(String, default="pending")  # pending, processing, completed, failed
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    # Master Enterprise Architecture Payload
+    enterprise_blueprint = Column(JSONB, nullable=True)
+    
+    design_files = relationship("DesignFile", back_populates="project")
+    agile_artifacts = relationship("AgileArtifact", back_populates="project")
+
+class DesignFile(Base):
+    __tablename__ = "design_files"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id"))
+    filename = Column(String, nullable=False)
+    file_path = Column(String, nullable=False)
+    
+    file_metadata = Column(JSONB, nullable=True) # Dimensions, chunk count, UI stats
+    extracted_data = Column(JSONB, nullable=True) # Data from UI Analysis Pipeline
+    
+    project = relationship("Project", back_populates="design_files")
+
+class AgileArtifact(Base):
+    __tablename__ = "agile_artifacts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id"))
+    epic_name = Column(String, nullable=False)
+    stories = Column(JSONB, nullable=False) # JSON containing stories, acceptance criteria, technical tasks
+    
+    project = relationship("Project", back_populates="agile_artifacts")
+
+```
+
+### `app\schemas\agile_schema.py`
+```py
+from pydantic import BaseModel, Field
+from typing import List, Optional, Dict, Any
+
+# --- Foundational Models ---
+class ScoredEntity(BaseModel):
+    name: str = Field(..., description="The name of the entity or module")
+    confidence: float = Field(..., description="Confidence score between 0.0 and 1.0")
+
+class DependencyMap(BaseModel):
+    source: str = Field(..., description="The dependent module/story")
+    target: str = Field(..., description="The module/story it depends on")
+    reason: str = Field(..., description="Why the dependency exists")
+
+# --- Normalized Domain Model ---
+class NormalizedDomainModel(BaseModel):
+    product_type: str = Field(..., description="The inferred type of product (e.g., AI DevOps SaaS)")
+    primary_personas: List[ScoredEntity] = Field(..., description="The detected user personas")
+    modules: List[ScoredEntity] = Field(..., description="High-level feature modules detected")
+    navigation: List[str] = Field(..., description="Main navigation structure")
+    analytics_widgets: List[str] = Field(..., description="Detected analytics/charting components")
+    workflows: List[str] = Field(..., description="Major functional workflows")
+    security_features: List[str] = Field(..., description="Implied security measures (e.g., SSO, RBAC)")
+    microservices: List[ScoredEntity] = Field(..., description="Inferred backend microservices")
+    database_entities: List[ScoredEntity] = Field(..., description="Inferred relational or NoSQL database entities")
+    integrations: List[str] = Field(..., description="Detected or implied third-party integrations")
+
+# --- Architecture Complexity ---
+class ComplexityMetrics(BaseModel):
+    estimated_engineering_complexity: str = Field(..., description="Low, Medium, High, Extreme")
+    recommended_team_size: int = Field(..., description="Estimated number of engineers required")
+    estimated_sprints: int = Field(..., description="Estimated 2-week sprints to deliver MVP")
+    risk_score: float = Field(..., description="Risk score 0.0 - 1.0")
+    tech_stack: Dict[str, List[str]] = Field(..., description="Recommended stack (frontend, backend, infra, observability)")
+
+# --- Agile Output ---
+class StorySchema(BaseModel):
+    id: str = Field(..., description="A unique identifier like STORY-1")
+    title: str = Field(..., description="User story title in standard Agile format")
+    target_persona: str = Field(..., description="The persona this story is written for (e.g., Developer, Admin)")
+    description: str = Field(..., description="Detailed description of the user story")
+    acceptance_criteria: List[str] = Field(..., description="Gherkin style (Given/When/Then) acceptance criteria")
+    technical_tasks: List[str] = Field(..., description="Engineering tasks needed to complete the story")
+    edge_cases: List[str] = Field(..., description="Potential edge cases and validation scenarios")
+
+class AgileArtifactSchema(BaseModel):
+    epic_name: str = Field(..., description="The overarching logical group for these stories")
+    stories: List[StorySchema] = Field(..., description="List of structured user stories")
+    dependency_graph: List[DependencyMap] = Field(..., description="How these stories relate to each other or external services")
+    complexity: ComplexityMetrics = Field(..., description="Complexity overview for this Epic")
+
+```
+
+### `app\schemas\enterprise_schema.py`
+```py
+from pydantic import BaseModel, Field
+from typing import List, Optional, Dict, Any
+
+# --- Shared Base Models ---
+class ScoredEntity(BaseModel):
+    name: str = Field(..., description="Entity name or identifier")
+    confidence_score: float = Field(..., description="Confidence score between 0.0 and 1.0", ge=0.0, le=1.0)
+    reasoning_notes: str = Field(..., description="Explanation of why this entity was inferred")
+    ambiguity_flags: Optional[List[str]] = Field(default=[], description="Any ambiguities or missing data points")
+
+# --- 1. Visual Reasoning Context ---
+class UIComponent(ScoredEntity):
+    component_type: str = Field(..., description="e.g., 'table', 'navigation_bar', 'modal', 'kanban_board'")
+    layout_hierarchy_level: int = Field(..., description="Depth in the visual hierarchy (0 = root)")
+
+class VisualContext(BaseModel):
+    components: List[UIComponent] = Field(default=[], description="List of raw visual components detected")
+    dominant_layout: str = Field(..., description="e.g., 'Dashboard', 'Landing Page', 'Form Wizard'")
+
+# --- 2. Semantic Context ---
+class BusinessFeature(ScoredEntity):
+    description: str = Field(..., description="What the feature does from a business perspective")
+
+class SemanticContext(BaseModel):
+    business_capabilities: List[BusinessFeature] = Field(default=[], description="High-level capabilities inferred from visuals")
+    target_personas: List[ScoredEntity] = Field(default=[], description="Expected end-users")
+
+# --- 3. Domain Context ---
+class DomainEntity(ScoredEntity):
+    attributes: List[str] = Field(..., description="Inferred fields or attributes")
+    relationships: List[str] = Field(..., description="Relationships to other entities")
+
+class DomainContext(BaseModel):
+    entities: List[DomainEntity] = Field(default=[])
+
+# --- 4. Operating Model Context ---
+class OperatingModelContext(BaseModel):
+    organization_type: str = Field(..., description="e.g., Enterprise B2B, Consumer SaaS, Internal Tool")
+    delivery_model: str = Field(..., description="e.g., Agile Scrum, Kanban, Waterfall")
+    team_topology: List[ScoredEntity] = Field(..., description="Required engineering and business teams")
+    compliance_requirements: List[str] = Field(..., description="e.g., SOC2, HIPAA, GDPR")
+
+# --- 5. Architecture Context ---
+class ArchitectureNode(ScoredEntity):
+    node_type: str = Field(..., description="e.g., 'Microservice', 'Database', 'Message Queue', 'API Gateway'")
+    technology_recommendation: str = Field(..., description="e.g., 'PostgreSQL', 'Kafka', 'FastAPI'")
+
+class ArchitectureContext(BaseModel):
+    pattern: str = Field(..., description="e.g., Event-Driven Microservices, Layered Monolith")
+    nodes: List[ArchitectureNode] = Field(default=[])
+
+# --- 6. Workflow Context ---
+class WorkflowState(BaseModel):
+    state_name: str
+    transitions_to: List[str]
+    trigger: str
+    requires_approval: bool
+
+class WorkflowContext(BaseModel):
+    primary_workflow_name: str
+    states: List[WorkflowState] = Field(default=[])
+
+# --- 7. DB Schema Context ---
+class DBTable(BaseModel):
+    table_name: str
+    columns: List[str]
+    relationships: List[str]
+
+class DBSchemaContext(BaseModel):
+    tables: List[DBTable] = Field(default=[])
+
+# --- 8. API Context ---
+class APIEndpoint(BaseModel):
+    method: str
+    path: str
+    description: str
+    payload_schema: str
+    response_schema: str
+
+class APIContext(BaseModel):
+    endpoints: List[APIEndpoint] = Field(default=[])
+
+# --- 9. RBAC & Permissions ---
+class RolePermission(BaseModel):
+    role: str
+    permissions: List[str]
+
+class RBACContext(BaseModel):
+    roles: List[RolePermission] = Field(default=[])
+
+# --- 10. Agile Context (Expanded) ---
+class AcceptanceCriteria(BaseModel):
+    given: str
+    when: str
+    then: str
+
+class QAScenario(BaseModel):
+    test_type: str = Field(..., description="e.g., unit, integration, e2e")
+    description: str
+
+class DevOpsTask(BaseModel):
+    task: str
+    infrastructure_impact: str
+
+class AgileStory(BaseModel):
+    id: str
+    title: str
+    business_goal: str
+    technical_description: str
+    target_persona: str
+    acceptance_criteria: List[AcceptanceCriteria]
+    frontend_tasks: List[str]
+    backend_tasks: List[str]
+    database_tasks: List[str]
+    infrastructure_tasks: List[DevOpsTask]
+    qa_tasks: List[QAScenario]
+    security_requirements: List[str]
+    observability_requirements: List[str]
+    apis_affected: List[str]
+    database_entities_affected: List[str]
+    dependencies: List[str]
+    blockers: List[str]
+    story_points: int
+    priority: str = Field(..., description="Highest, High, Medium, Low")
+    estimated_sprint: int
+    risk_score: float = Field(..., description="0.0 to 1.0")
+    owner_team: str
+    tags: List[str]
+    release_milestone: str
+
+class AgileContext(BaseModel):
+    epic_name: str
+    stories: List[AgileStory] = Field(default=[])
+
+# --- 11. Dependency Context ---
+class ServiceDependency(BaseModel):
+    source_service: str
+    target_service: str
+    coupling_type: str = Field(..., description="e.g., 'Synchronous HTTP', 'Asynchronous Event'")
+    risk_level: str = Field(..., description="High, Medium, Low")
+
+class DependencyContext(BaseModel):
+    dependencies: List[ServiceDependency] = Field(default=[])
+    critical_path_bottlenecks: List[str] = Field(default=[])
+
+# --- 12. Complexity Context ---
+class TechnicalRisk(ScoredEntity):
+    mitigation_strategy: str
+
+class ComplexityContext(BaseModel):
+    estimated_engineering_complexity: str = Field(..., description="Low, Medium, High, Extreme")
+    estimated_sprints: int
+    recommended_team_size: int
+    risks: List[TechnicalRisk] = Field(default=[])
+
+# --- 13. Observability Context ---
+class ObservabilityContext(BaseModel):
+    logs: List[Dict[str, Any]] = Field(default=[])
+
+# --- 14. Jira Export Payload ---
+class JiraPayload(BaseModel):
+    issues: List[Dict[str, Any]] = Field(default=[], description="Raw Jira-compatible JSON issues")
+
+# --- 15. Project Context (Master Memory Object) ---
+class ProjectContext(BaseModel):
+    project_id: str
+    visual_context: Optional[VisualContext] = None
+    semantic_context: Optional[SemanticContext] = None
+    domain_context: Optional[DomainContext] = None
+    operating_model_context: Optional[OperatingModelContext] = None
+    architecture_context: Optional[ArchitectureContext] = None
+    workflow_context: Optional[WorkflowContext] = None
+    db_schema_context: Optional[DBSchemaContext] = None
+    api_context: Optional[APIContext] = None
+    rbac_context: Optional[RBACContext] = None
+    agile_context: Optional[AgileContext] = None
+    dependency_context: Optional[DependencyContext] = None
+    complexity_context: Optional[ComplexityContext] = None
+    jira_payload: Optional[JiraPayload] = None
+    observability_context: ObservabilityContext = Field(default_factory=ObservabilityContext)
+
+# --- 16. Final Enterprise Blueprint ---
+class EnterpriseBlueprint(BaseModel):
+    project_id: str
+    summary: str
+    operating_model: OperatingModelContext
+    architecture: ArchitectureContext
+    domain_model: DomainContext
+    workflows: WorkflowContext
+    db_schema: Optional[DBSchemaContext]
+    apis: Optional[APIContext]
+    rbac: Optional[RBACContext]
+    agile_epic: AgileContext
+    dependencies: DependencyContext
+    complexity_and_risk: ComplexityContext
+    jira_payload: Optional[JiraPayload]
+
+```
+
+### `app\schemas\schemas.py`
+```py
+from pydantic import BaseModel
+from typing import List, Optional, Dict, Any
+from uuid import UUID
+from datetime import datetime
+
+class StorySchema(BaseModel):
+    id: str
+    title: str
+    target_persona: str
+    description: str
+    acceptance_criteria: List[str]
+    technical_tasks: List[str]
+    edge_cases: List[str]
+
+class AgileArtifactSchema(BaseModel):
+    epic_name: str
+    stories: List[StorySchema]
+
+class ProjectResponse(BaseModel):
+    id: UUID
+    name: str
+    status: str
+    created_at: datetime
+    agile_artifacts: Optional[List[AgileArtifactSchema]] = []
+    
+    # New Advanced Enterprise Metadata
+    domain_model: Optional[Dict[str, Any]] = None
+    dependency_graph: Optional[List[Dict[str, Any]]] = None
+    complexity_metrics: Optional[Dict[str, Any]] = None
+    observability_logs: Optional[List[Dict[str, Any]]] = None
+
+    class Config:
+        from_attributes = True
+
+class ProjectStatusResponse(BaseModel):
+    project_id: str
+    status: str
+    progress: int
+    current_stage: str
+    stages: List[Dict[str, str]]
+    error_message: Optional[str] = None
+
+class UploadResponse(BaseModel):
+    project_id: UUID
+    message: str
+
+```
+
+### `app\services\agile_generator.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, AgileContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class AgileGeneratorService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def generate(self, context: ProjectContext) -> AgileContext:
+        logger.info("Starting Agile Story Generation...")
+        
+        domain_data = context.domain_context.model_dump_json() if context.domain_context else ""
+        semantic_data = context.semantic_context.model_dump_json() if context.semantic_context else ""
+        workflow_data = context.workflow_context.model_dump_json() if context.workflow_context else ""
+        architecture_data = context.architecture_context.model_dump_json() if context.architecture_context else ""
+        db_schema = context.db_schema_context.model_dump_json() if context.db_schema_context else ""
+        api_data = context.api_context.model_dump_json() if context.api_context else ""
+        rbac_data = context.rbac_context.model_dump_json() if context.rbac_context else ""
+        
+        prompt = f"""
+        You are an Enterprise Technical Product Manager, Staff Engineer, and DevSecOps Expert.
+        
+        ARCHITECTURE: {architecture_data}
+        WORKFLOWS: {workflow_data}
+        SEMANTICS & PERSONAS: {semantic_data}
+        DOMAIN ENTITIES: {domain_data}
+        DB SCHEMA: {db_schema}
+        APIs: {api_data}
+        RBAC: {rbac_data}
+        
+        TASK:
+        1. Decompose the feature into an implementation-ready Epic with atomic User Stories.
+        2. Assign strict Gherkin (Given/When/Then) Acceptance Criteria.
+        3. Break down tasks EXTREMELY granularly. Do NOT write "Build API". 
+           Instead write: "Create JWT auth middleware", "Add OAuth callback endpoint", "Create login_audit table".
+        4. Categorize tasks into Frontend, Backend, Database, and Infrastructure (DevOps).
+        5. Generate specific QA scenarios (e.g., unit test for password hashing, e2e playwright auth test).
+        6. List specific APIs and DB entities affected.
+        7. Assign realistic story points (Fibonacci: 1, 2, 3, 5, 8, 13).
+        8. Assign priority, risk score, tags, and sprint numbers.
+        """
+        
+        agile_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=AgileContext,
+            context=context,
+            stage_name="Agile Story Generation",
+            retries=2
+        )
+
+        if not agile_context:
+            logger.warning("Agile generation failed.")
+            return AgileContext(epic_name="Unknown", stories=[])
+            
+        return agile_context
+
+```
+
+### `app\services\api_inference_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, APIContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class APIInferenceService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def infer(self, context: ProjectContext) -> APIContext:
+        logger.info("Starting API Inference Analysis...")
+        
+        domain_data = context.domain_context.model_dump_json() if context.domain_context else ""
+        semantic_data = context.semantic_context.model_dump_json() if context.semantic_context else ""
+        
+        prompt = f"""
+        You are a Principal Backend API Architect.
+        
+        DOMAIN ENTITIES:
+        {domain_data}
+        
+        BUSINESS CAPABILITIES:
+        {semantic_data}
+        
+        TASK:
+        1. Infer the RESTful or GraphQL API endpoints required to support these capabilities.
+        2. Provide the exact HTTP Method, Path, and a detailed description.
+        3. Define the expected payload schema and response schema (e.g., 'JSON object with user_id').
+        """
+        
+        api_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=APIContext,
+            context=context,
+            stage_name="API Inference",
+            retries=2
+        )
+
+        if not api_context:
+            logger.warning("API inference failed.")
+            return APIContext(endpoints=[])
+            
+        return api_context
+
+```
+
+### `app\services\architecture_service.py`
+```py
+import os
+import logging
+from pathlib import Path
+from app.schemas.enterprise_schema import ProjectContext, ArchitectureContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class ArchitectureService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+        self.patterns_dir = Path(os.path.join(os.getcwd(), "app", "knowledge", "architecture_patterns"))
+
+    def _load_patterns(self) -> str:
+        patterns = ""
+        if self.patterns_dir.exists():
+            for file_path in self.patterns_dir.glob("*.txt"):
+                try:
+                    with open(file_path, "r", encoding="utf-8") as f:
+                        patterns += f"\n--- {file_path.name} ---\n{f.read()}\n"
+                except Exception as e:
+                    logger.warning(f"Could not read pattern file {file_path}: {e}")
+        return patterns
+
+    async def infer(self, context: ProjectContext) -> ArchitectureContext:
+        """
+        Recommends an architecture pattern and maps out nodes based on knowledge base patterns and domain context.
+        """
+        logger.info("Starting Architecture Reasoning Analysis...")
+        
+        domain_data = context.domain_context.model_dump_json() if context.domain_context else ""
+        semantic_data = context.semantic_context.model_dump_json() if context.semantic_context else ""
+        patterns_data = self._load_patterns()
+        
+        prompt = f"""
+        You are a Principal Cloud Architect and Systems Designer.
+        
+        AVAILABLE ENTERPRISE PATTERNS:
+        {patterns_data}
+        
+        BUSINESS CONTEXT:
+        {semantic_data}
+        
+        DOMAIN ENTITIES:
+        {domain_data}
+        
+        TASK:
+        1. Select the absolute best architectural pattern from the Available Patterns based on the business context.
+        2. Infer the Architecture Nodes required (e.g., specific Microservices, API Gateways, specific Databases like Postgres/Redis).
+        3. Recommend specific technologies for each node.
+        4. Assign confidence scores and explain your reasoning.
+        """
+        
+        architecture = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=ArchitectureContext,
+            context=context,
+            stage_name="Architecture Reasoning",
+            retries=2
+        )
+
+        if not architecture:
+            logger.warning("Architecture reasoning failed.")
+            return ArchitectureContext(pattern="Monolith", nodes=[])
+            
+        return architecture
+
+```
+
+### `app\services\complexity_analysis_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, ComplexityContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class ComplexityAnalysisService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def analyze(self, context: ProjectContext) -> ComplexityContext:
+        logger.info("Starting Complexity & Risk Analysis...")
+        
+        dependency_data = context.dependency_context.model_dump_json() if context.dependency_context else ""
+        architecture_data = context.architecture_context.model_dump_json() if context.architecture_context else ""
+        agile_data = context.agile_context.model_dump_json() if context.agile_context else ""
+        
+        prompt = f"""
+        You are an Enterprise Engineering Manager and Risk Assessor.
+        
+        DEPENDENCIES: {dependency_data}
+        ARCHITECTURE: {architecture_data}
+        STORIES: {agile_data}
+        
+        TASK:
+        1. Evaluate Overall Engineering Complexity based on the sum of story points and dependencies.
+        2. Estimate the total number of Agile Sprints required.
+        3. Recommend an optimal Engineering Team Size.
+        4. Detail the top Technical Risks (e.g., 'Third-party API rate limits', 'Database locking').
+        """
+        
+        complexity_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=ComplexityContext,
+            context=context,
+            stage_name="Complexity & Risk Analysis",
+            retries=2
+        )
+
+        if not complexity_context:
+            logger.warning("Complexity analysis failed.")
+            return ComplexityContext(
+                estimated_engineering_complexity="Medium",
+                estimated_sprints=2,
+                recommended_team_size=3
+            )
+            
+        return complexity_context
+
+```
+
+### `app\services\db_schema_inference_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, DBSchemaContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class DBSchemaInferenceService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def infer(self, context: ProjectContext) -> DBSchemaContext:
+        logger.info("Starting DB Schema Inference Analysis...")
+        
+        domain_data = context.domain_context.model_dump_json() if context.domain_context else ""
+        architecture_data = context.architecture_context.model_dump_json() if context.architecture_context else ""
+        
+        prompt = f"""
+        You are a Principal Database Architect.
+        
+        DOMAIN ENTITIES:
+        {domain_data}
+        
+        ARCHITECTURE:
+        {architecture_data}
+        
+        TASK:
+        1. Infer the exact Database Schema required to support these domain entities.
+        2. Define the exact table names.
+        3. Define the strict columns (e.g., 'id uuid primary key', 'created_at timestamp').
+        4. Define explicit relationships (e.g., 'user_id references users(id)').
+        """
+        
+        db_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=DBSchemaContext,
+            context=context,
+            stage_name="Database Schema Inference",
+            retries=2
+        )
+
+        if not db_context:
+            logger.warning("DB Schema inference failed.")
+            return DBSchemaContext(tables=[])
+            
+        return db_context
+
+```
+
+### `app\services\dependency_graph_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, DependencyContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class DependencyGraphService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def build(self, context: ProjectContext) -> DependencyContext:
+        """
+        Infers the network of dependencies and tight coupling across the architecture nodes and agile stories.
+        """
+        logger.info("Starting Dependency Graph Analysis...")
+        
+        architecture_data = context.architecture_context.model_dump_json() if context.architecture_context else ""
+        agile_data = context.agile_context.model_dump_json() if context.agile_context else ""
+        
+        prompt = f"""
+        You are a Principal Site Reliability Engineer and Systems Architect.
+        
+        ARCHITECTURE CONTEXT:
+        {architecture_data}
+        
+        AGILE CONTEXT:
+        {agile_data}
+        
+        TASK:
+        1. Build a Service Dependency graph.
+        2. Identify the Coupling Type for each connection (e.g., Sync HTTP, Async EventBus).
+        3. Identify Critical Path Bottlenecks (services or stories that will block the entire delivery if delayed).
+        4. Assign a Risk Level (High, Medium, Low) to each dependency based on failure propagation risk.
+        """
+        
+        dependency_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=DependencyContext,
+            context=context,
+            stage_name="Dependency Graph Generation",
+            retries=2
+        )
+
+        if not dependency_context:
+            logger.warning("Dependency graph generation failed.")
+            return DependencyContext()
+            
+        return dependency_context
+
+```
+
+### `app\services\domain_modeling_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, DomainContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class DomainModelingService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def model_domain(self, context: ProjectContext) -> DomainContext:
+        """
+        Takes SemanticContext and creates a structured DomainContext (database entities, fields, relationships).
+        """
+        logger.info("Starting Domain Modeling Analysis...")
+        
+        semantic_data = context.semantic_context.model_dump_json() if context.semantic_context else "No semantic data available."
+        visual_data = context.visual_context.model_dump_json() if context.visual_context else "No visual data available."
+        
+        prompt = f"""
+        You are a Principal Data Architect and Domain Driven Design Expert.
+        
+        VISUAL CONTEXT (UI Components):
+        {visual_data}
+        
+        SEMANTIC CONTEXT (Business Capabilities & Personas):
+        {semantic_data}
+        
+        TASK:
+        1. Infer the Core Domain Entities needed to support these capabilities.
+        2. Identify specific attributes (fields) for each entity based on the UI.
+        3. Define relationships between these entities (e.g., 'User has many Orders').
+        4. Assign confidence scores and explain your reasoning.
+        """
+        
+        domain_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=DomainContext,
+            context=context,
+            stage_name="Domain Modeling",
+            retries=2
+        )
+
+        if not domain_context:
+            logger.warning("Domain Modeling failed.")
+            return DomainContext()
+            
+        return domain_context
+
+```
+
+### `app\services\enterprise_blueprint_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, EnterpriseBlueprint
+
+logger = logging.getLogger(__name__)
+
+class EnterpriseBlueprintService:
+    def synthesize(self, context: ProjectContext) -> EnterpriseBlueprint:
+        logger.info("Synthesizing Final Enterprise Blueprint...")
+        
+        org_type = context.operating_model_context.organization_type if context.operating_model_context else "Unknown Org"
+        pattern = context.architecture_context.pattern if context.architecture_context else "Unknown Pattern"
+        
+        summary = f"Enterprise Blueprint for {org_type} utilizing {pattern} architecture."
+        
+        return EnterpriseBlueprint(
+            project_id=context.project_id,
+            summary=summary,
+            operating_model=context.operating_model_context,
+            architecture=context.architecture_context,
+            domain_model=context.domain_context,
+            workflows=context.workflow_context,
+            db_schema=context.db_schema_context,
+            apis=context.api_context,
+            rbac=context.rbac_context,
+            agile_epic=context.agile_context,
+            dependencies=context.dependency_context,
+            complexity_and_risk=context.complexity_context,
+            jira_payload=context.jira_payload
+        )
+
+```
+
+### `app\services\image_processing_service.py`
+```py
+import io
+import logging
+from PIL import Image
+from typing import Dict, Any
+
+logger = logging.getLogger(__name__)
+
+def chunk_image_for_analysis(image_path: str) -> Dict[str, Any]:
+    """
+    Loads an image, extracts metadata, and chunks it into semantic sections if it's tall.
+    This acts as the precursor to future CV layout detection models like YOLO or LayoutParser.
+    """
+    try:
+        img = Image.open(image_path)
+        width, height = img.size
+        
+        logger.info(f"Loaded image {image_path} with dimensions {width}x{height}")
+        
+        chunks = [img] # Always include the full global image context
+        
+        # Simple heuristic: If it's a long scrolling dashboard, slice it.
+        # Future: Use Segment Anything Model (SAM) for exact component crops.
+        if height > width * 1.5:
+            logger.info("Image detected as a long vertical scroll. Generating sectional chunks.")
+            third = height // 3
+            chunks.append(img.crop((0, 0, width, third))) # Top (Nav/Header)
+            chunks.append(img.crop((0, third, width, third * 2))) # Middle (Main Content)
+            chunks.append(img.crop((0, third * 2, width, height))) # Bottom (Footer/Extra)
+        
+        return {
+            "metadata": {
+                "dimensions": {"width": width, "height": height},
+                "section_count": len(chunks) - 1,
+                "has_chunks": len(chunks) > 1
+            },
+            "chunks": chunks
+        }
+    except Exception as e:
+        logger.error(f"Failed to process image {image_path}: {e}")
+        raise
+
+```
+
+### `app\services\jira_export_service.py`
+```py
+import logging
+from typing import Dict, Any, List
+from app.schemas.enterprise_schema import ProjectContext, JiraPayload, AgileStory
+
+logger = logging.getLogger(__name__)
+
+class JiraExportService:
+    def synthesize(self, context: ProjectContext) -> JiraPayload:
+        """
+        Takes the fully populated ProjectContext and generates a Jira-importable JSON payload.
+        """
+        logger.info("Synthesizing Jira Export Payload...")
+        
+        issues = []
+        
+        if not context.agile_context or not context.agile_context.stories:
+            logger.warning("No agile stories to export to Jira.")
+            return JiraPayload(issues=[])
+
+        epic_name = context.agile_context.epic_name
+        
+        # Create Epic Issue
+        epic_issue = {
+            "issueType": "Epic",
+            "summary": epic_name,
+            "description": context.summary if hasattr(context, 'summary') else f"Epic generated by Design2Sprint AI for project {context.project_id}",
+            "labels": ["ai-generated", "epic"]
+        }
+        issues.append(epic_issue)
+
+        # Create Story Issues and Subtasks
+        for story in context.agile_context.stories:
+            
+            # Format Acceptance Criteria as Jira description
+            ac_text = "\\n".join([f"*GIVEN* {ac.given} \\n*WHEN* {ac.when} \\n*THEN* {ac.then}" for ac in story.acceptance_criteria])
+            
+            description = f"{story.technical_description}\\n\\n*Business Goal:* {story.business_goal}\\n*Persona:* {story.target_persona}\\n\\n*Acceptance Criteria:*\\n{ac_text}"
+            
+            story_issue = {
+                "issueType": "Story",
+                "summary": f"[{story.id}] {story.title}",
+                "description": description,
+                "priority": story.priority,
+                "storyPoints": story.story_points,
+                "labels": story.tags + [story.owner_team],
+                "subtasks": []
+            }
+            
+            # Subtasks
+            for task in story.frontend_tasks:
+                story_issue["subtasks"].append({"summary": f"[Frontend] {task}", "issueType": "Sub-task"})
+            
+            for task in story.backend_tasks:
+                story_issue["subtasks"].append({"summary": f"[Backend] {task}", "issueType": "Sub-task"})
+                
+            for task in story.database_tasks:
+                story_issue["subtasks"].append({"summary": f"[DB] {task}", "issueType": "Sub-task"})
+                
+            for qa in story.qa_tasks:
+                story_issue["subtasks"].append({"summary": f"[QA - {qa.test_type}] {qa.description}", "issueType": "Sub-task"})
+                
+            for infra in story.infrastructure_tasks:
+                story_issue["subtasks"].append({"summary": f"[DevOps] {infra.task} - Impact: {infra.infrastructure_impact}", "issueType": "Sub-task"})
+            
+            issues.append(story_issue)
+            
+        return JiraPayload(issues=issues)
+
+```
+
+### `app\services\observability_service.py`
+```py
+import time
+import logging
+from typing import Dict, Any, Optional
+from app.schemas.enterprise_schema import ProjectContext
+
+logger = logging.getLogger(__name__)
+
+class ObservabilityService:
+    @staticmethod
+    def track_stage_start(stage_name: str) -> float:
+        """Starts tracking time for a specific stage."""
+        logger.info(f"[STAGE START] {stage_name}")
+        return time.time()
+
+    @staticmethod
+    def track_stage_end(
+        context: ProjectContext,
+        stage_name: str,
+        start_time: float,
+        model_used: str,
+        token_estimate: int,
+        retries: int = 0,
+        parsing_failures: int = 0,
+        avg_confidence: Optional[float] = None,
+        error: Optional[str] = None
+    ):
+        """Records telemetry and latency for a completed stage."""
+        latency = round(time.time() - start_time, 2)
+        
+        log_entry = {
+            "stage": stage_name,
+            "latency_seconds": latency,
+            "model": model_used,
+            "token_estimate": token_estimate,
+            "retries": retries,
+            "parsing_failures": parsing_failures,
+            "avg_confidence": avg_confidence,
+            "error": error
+        }
+        
+        if error:
+            logger.error(f"[STAGE FAILED] {stage_name} in {latency}s | Error: {error}")
+        else:
+            logger.info(f"[STAGE COMPLETE] {stage_name} in {latency}s | Retries: {retries} | Tokens: {token_estimate}")
+            
+        context.observability_context.logs.append(log_entry)
+
+```
+
+### `app\services\operating_model_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, OperatingModelContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class OperatingModelService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def infer(self, context: ProjectContext) -> OperatingModelContext:
+        """
+        Infers the required organization type, delivery model, team topology, and compliance requirements.
+        """
+        logger.info("Starting Operating Model Inference...")
+        
+        semantic_data = context.semantic_context.model_dump_json() if context.semantic_context else ""
+        
+        prompt = f"""
+        You are an Enterprise Agile Coach and CTO.
+        
+        BUSINESS CONTEXT:
+        {semantic_data}
+        
+        TASK:
+        1. Infer the ideal Organization Type for building this system (e.g., Enterprise B2B, Consumer SaaS, Startup MVP).
+        2. Infer the optimal Delivery Model (e.g., Agile Scrum, Kanban).
+        3. Identify the required Team Topology (e.g., 'Frontend Platform Team', 'Data Engineering Squad').
+        4. Predict Compliance Requirements (e.g., SOC2, HIPAA, PCI-DSS) based on the inferred domains and personas.
+        """
+        
+        operating_model = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=OperatingModelContext,
+            context=context,
+            stage_name="Operating Model Inference",
+            retries=2
+        )
+
+        if not operating_model:
+            logger.warning("Operating Model inference failed.")
+            return OperatingModelContext(
+                organization_type="Unknown",
+                delivery_model="Agile",
+                team_topology=[],
+                compliance_requirements=[]
+            )
+            
+        return operating_model
+
+```
+
+### `app\services\rbac_modeling_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, RBACContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class RBACModelingService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def infer(self, context: ProjectContext) -> RBACContext:
+        logger.info("Starting RBAC & Permission Modeling...")
+        
+        semantic_data = context.semantic_context.model_dump_json() if context.semantic_context else ""
+        api_data = context.api_context.model_dump_json() if context.api_context else ""
+        
+        prompt = f"""
+        You are a Principal Security Architect.
+        
+        PERSONAS & SEMANTICS:
+        {semantic_data}
+        
+        API ENDPOINTS:
+        {api_data}
+        
+        TASK:
+        1. Infer the exact Roles required for this system.
+        2. Define explicit Role-Based Access Control (RBAC) permissions for each role.
+        3. Permissions should dictate exactly what each role can read/write/execute on the APIs.
+        """
+        
+        rbac_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=RBACContext,
+            context=context,
+            stage_name="RBAC & Permission Modeling",
+            retries=2
+        )
+
+        if not rbac_context:
+            logger.warning("RBAC inference failed.")
+            return RBACContext(roles=[])
+            
+        return rbac_context
+
+```
+
+### `app\services\reasoning_validation_service.py`
+```py
+import logging
+from typing import Dict, Any
+from app.schemas.enterprise_schema import ProjectContext
+from app.ai.providers.gemini_provider import GeminiProvider
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+class ValidationResult(BaseModel):
+    is_valid: bool
+    contradictions: list[str] = Field(default=[])
+    suggested_fixes: list[str] = Field(default=[])
+
+class ReasoningValidationService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def validate(self, context: ProjectContext) -> bool:
+        """
+        Cross-checks the various intelligence layers for contradictions.
+        (e.g., Architecture says 'Microservices' but Operating Model says '1 Solo Developer').
+        """
+        logger.info("Starting Reasoning Validation...")
+        
+        # We perform a lightweight string dump of key contexts to save tokens
+        validation_payload = {
+            "operating_model": context.operating_model_context.model_dump() if context.operating_model_context else {},
+            "architecture": context.architecture_context.model_dump() if context.architecture_context else {},
+            "workflow": context.workflow_context.model_dump() if context.workflow_context else {}
+        }
+        
+        prompt = f"""
+        You are an Enterprise Systems Auditor.
+        
+        Review the following inferred contexts from our pipeline:
+        {validation_payload}
+        
+        TASK:
+        1. Detect any glaring logical contradictions between the layers (e.g., proposing complex Kafka event-driven architectures when the team size is 1 engineer).
+        2. Identify workflow transitions that lead to dead-ends.
+        3. If there are massive contradictions, set `is_valid` to false. Otherwise, true.
+        """
+        
+        result = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=ValidationResult,
+            context=context,
+            stage_name="Reasoning Validation",
+            retries=1
+        )
+
+        if not result:
+            logger.warning("Validation failed to run. Assuming valid by default.")
+            return True
+            
+        if not result.is_valid:
+            logger.error(f"Reasoning Validation detected contradictions: {result.contradictions}")
+            # In a true enterprise system, this might trigger an auto-fix cycle.
+            # For now, we log the contradiction as a Technical Risk.
+            if context.complexity_context:
+                from app.schemas.enterprise_schema import TechnicalRisk
+                for contradiction in result.contradictions:
+                    context.complexity_context.risks.append(
+                        TechnicalRisk(
+                            name="Architectural Contradiction",
+                            confidence_score=1.0,
+                            reasoning_notes=contradiction,
+                            mitigation_strategy="Review architecture and team topology alignments."
+                        )
+                    )
+        
+        return result.is_valid
+
+```
+
+### `app\services\semantic_mapper.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, SemanticContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class SemanticMapperService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def map_semantics(self, context: ProjectContext) -> SemanticContext:
+        """
+        Takes the raw VisualContext and translates it into high-level Business Capabilities and Personas.
+        """
+        logger.info("Starting Semantic Mapping Analysis...")
+        
+        visual_data = context.visual_context.model_dump_json() if context.visual_context else "No visual data available."
+        
+        prompt = f"""
+        You are a Principal Product Manager and Domain Driven Design Expert.
+        Analyze the following raw Visual UI Components extracted from a screenshot.
+        
+        VISUAL CONTEXT:
+        {visual_data}
+        
+        TASK:
+        1. Translate these raw visual components into abstract Business Capabilities (e.g., 'User Authentication', 'Financial Reporting', 'Order Management').
+        2. Infer the Target Personas who would use this system (e.g., 'Admin', 'Customer', 'Data Analyst').
+        3. Assign confidence scores and provide reasoning notes for your mapping.
+        """
+        
+        semantic_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=SemanticContext,
+            context=context,
+            stage_name="Semantic Mapping",
+            retries=2
+        )
+
+        if not semantic_context:
+            logger.warning("Semantic Mapping failed.")
+            return SemanticContext()
+            
+        return semantic_context
+
+```
+
+### `app\services\ui_analysis_service.py`
+```py
+import logging
+from typing import Dict, Any
+from PIL import Image
+from .gemini_service import GeminiService
+
+logger = logging.getLogger(__name__)
+
+async def analyze_ui_image(image_path: str) -> Dict[str, Any]:
+    """
+    Takes a UI screenshot and performs a deep architectural/semantic analysis using Gemini Vision.
+    """
+    try:
+        image = Image.open(image_path)
+    except Exception as e:
+        logger.error(f"Failed to open image {image_path}: {e}")
+        raise
+
+    prompt = """
+You are a Principal Software Architect and UI/UX Expert. 
+Analyze the provided UI screenshot and perform a deep systemic extraction.
+
+Do not just read text; infer the underlying architecture, workflows, and business domain.
+Identify elements like Kanbans, Analytics Dashboards, Forms, Navigation structures, and implied Backend Services.
+
+Return ONLY valid JSON strictly adhering to the following structure:
+{
+  "product_domain": "string",
+  "user_personas": ["string"],
+  "architecture_patterns": ["string"],
+  "backend_services": ["string"],
+  "database_entities": ["string"],
+  "key_workflows": ["string"],
+  "components": ["string"]
+}
+"""
+
+    gemini_service = GeminiService()
+    
+    fallback_data = {
+        "product_domain": "Unknown Platform",
+        "user_personas": ["Standard User"],
+        "architecture_patterns": ["Monolith or Microservices"],
+        "backend_services": ["API Gateway"],
+        "database_entities": ["User", "Session"],
+        "key_workflows": ["Authentication"],
+        "components": ["Header", "Content Area"]
+    }
+
+    # Pass both the image and the prompt to Gemini
+    request_content = [image, prompt]
+    
+    logger.info("Executing UI Vision Analysis...")
+    analysis_result = await gemini_service.generate_json_async(request_content, fallback_data)
+    
+    return analysis_result
+
+```
+
+### `app\services\visual_reasoning_service.py`
+```py
+import logging
+from typing import List, Any
+from app.schemas.enterprise_schema import ProjectContext, VisualContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class VisualReasoningService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def analyze(self, image_chunks: List[Any], context: ProjectContext) -> VisualContext:
+        """
+        Takes raw image chunks and infers raw visual components and layout hierarchies.
+        Returns a strongly-typed VisualContext.
+        """
+        logger.info("Starting Visual Reasoning Analysis...")
+        
+        prompt = [
+            "Analyze these UI screenshots (global and cropped chunks).",
+            "Identify the primary dominant layout (e.g., Enterprise SaaS Dashboard, Marketing Landing Page).",
+            "Extract all major functional UI components (e.g., 'Navigation Sidebar', 'Analytics Chart', 'Data Grid').",
+            "Assign a confidence score (0.0 to 1.0) for each detection and explain your reasoning.",
+            "Determine the layout hierarchy level (0 for root elements, 1 for nested, etc).",
+            "Provide ambiguity flags if components are unclear."
+        ]
+        
+        # Add the PIL images directly into the prompt list for Gemini Vision to consume
+        prompt.extend(image_chunks)
+
+        # Call Gemini and enforce VisualContext Pydantic schema
+        visual_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=VisualContext,
+            context=context,
+            stage_name="Visual Reasoning",
+            retries=2
+        )
+
+        if not visual_context:
+            logger.warning("Visual Reasoning failed. Proceeding with empty context.")
+            return VisualContext(dominant_layout="Unknown")
+            
+        return visual_context
+
+```
+
+### `app\services\workflow_inference_service.py`
+```py
+import logging
+from app.schemas.enterprise_schema import ProjectContext, WorkflowContext
+from app.ai.providers.gemini_provider import GeminiProvider
+
+logger = logging.getLogger(__name__)
+
+class WorkflowInferenceService:
+    def __init__(self, provider: GeminiProvider):
+        self.provider = provider
+
+    async def infer(self, context: ProjectContext) -> WorkflowContext:
+        """
+        Infers the state machine and primary workflows based on Domain and Semantic Context.
+        """
+        logger.info("Starting Workflow Inference Analysis...")
+        
+        domain_data = context.domain_context.model_dump_json() if context.domain_context else ""
+        semantic_data = context.semantic_context.model_dump_json() if context.semantic_context else ""
+        
+        prompt = f"""
+        You are a Principal Business Process Engineer.
+        
+        BUSINESS CAPABILITIES:
+        {semantic_data}
+        
+        CORE DOMAIN ENTITIES:
+        {domain_data}
+        
+        TASK:
+        1. Identify the single most critical 'Primary Workflow' for this application.
+        2. Define a strict State Machine for this workflow.
+        3. For each state, define valid transitions, triggers, and if approval is required.
+        """
+        
+        workflow_context = await self.provider.generate_pydantic_async(
+            prompt=prompt,
+            schema=WorkflowContext,
+            context=context,
+            stage_name="Workflow Inference",
+            retries=2
+        )
+
+        if not workflow_context:
+            logger.warning("Workflow inference failed.")
+            return WorkflowContext(primary_workflow_name="Unknown", states=[])
+            
+        return workflow_context
+
+```
+
+### `app\worker\celery.py`
+```py
+import os
+from celery import Celery
+from dotenv import load_dotenv
+
+load_dotenv()
+
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", "redis://localhost:6379/0")
+
+celery = Celery(
+    "design2sprint_worker",
+    broker=CELERY_BROKER_URL,
+    backend=CELERY_RESULT_BACKEND,
+    include=["app.worker.tasks"]
+)
+
+celery.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    result_serializer="json",
+    timezone="UTC",
+    enable_utc=True,
+    broker_connection_retry_on_startup=True,
+)
+
+```
+
+### `app\worker\progress.py`
+```py
+import json
+import redis
+import logging
+
+logger = logging.getLogger(__name__)
+
+# Reusing the existing redis connection string pattern (localhost:6379)
+try:
+    redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+except Exception as e:
+    logger.error(f"Failed to connect to Redis for progress tracking: {e}")
+    redis_client = None
+
+PIPELINE_STAGES = [
+    "Upload Complete",
+    "Running OCR & Chunking",
+    "Visual Reasoning",
+    "Semantic Mapping",
+    "Domain Modeling",
+    "Operating Model Inference",
+    "Architecture Reasoning",
+    "Workflow Inference",
+    "Database Schema Inference",
+    "API Inference",
+    "RBAC & Permission Modeling",
+    "Agile Story Generation",
+    "Dependency Graph Generation",
+    "Complexity & Risk Analysis",
+    "Jira Payload Synthesis",
+    "Reasoning Validation",
+    "Blueprint Synthesis",
+    "Completed"
+]
+
+def update_progress(project_id: str, stage_name: str, percent: int, error: str = None):
+    """
+    Writes the current progress state to Redis.
+    The FastAPI endpoints will read this key to serve SSE or REST responses.
+    """
+    if not redis_client:
+        logger.warning("Redis client not available, skipping progress update.")
+        return
+
+    stages_data = []
+    stage_found = False
+
+    for s in PIPELINE_STAGES:
+        if s == stage_name:
+            stage_found = True
+            stages_data.append({"name": s, "status": "active" if percent < 100 else "completed"})
+        elif not stage_found:
+            stages_data.append({"name": s, "status": "completed"})
+        else:
+            stages_data.append({"name": s, "status": "pending"})
+
+    payload = {
+        "project_id": project_id,
+        "status": "error" if error else "processing" if percent < 100 else "completed",
+        "progress": percent,
+        "current_stage": stage_name,
+        "stages": stages_data,
+        "error_message": error
+    }
+
+    try:
+        redis_client.setex(f"progress:{project_id}", 3600, json.dumps(payload))
+    except Exception as e:
+        logger.error(f"Failed to write progress to Redis: {e}")
+
+```
+
+### `app\worker\tasks.py`
+```py
+import asyncio
+import logging
+from app.worker.celery import celery
+from app.models.database import SessionLocal
+from app.models.models import Project, AgileArtifact, DesignFile
+from app.worker.progress import update_progress
+from app.schemas.enterprise_schema import ProjectContext, ObservabilityContext
+
+# Import Services
+from app.ai.providers.gemini_provider import GeminiProvider
+from app.services.image_processing_service import chunk_image_for_analysis
+from app.services.visual_reasoning_service import VisualReasoningService
+from app.services.semantic_mapper import SemanticMapperService
+from app.services.domain_modeling_service import DomainModelingService
+from app.services.operating_model_service import OperatingModelService
+from app.services.architecture_service import ArchitectureService
+from app.services.workflow_inference_service import WorkflowInferenceService
+from app.services.db_schema_inference_service import DBSchemaInferenceService
+from app.services.api_inference_service import APIInferenceService
+from app.services.rbac_modeling_service import RBACModelingService
+from app.services.agile_generator import AgileGeneratorService
+from app.services.dependency_graph_service import DependencyGraphService
+from app.services.complexity_analysis_service import ComplexityAnalysisService
+from app.services.jira_export_service import JiraExportService
+from app.services.reasoning_validation_service import ReasoningValidationService
+from app.services.enterprise_blueprint_service import EnterpriseBlueprintService
+
+logger = logging.getLogger(__name__)
+
+async def process_pipeline_async(project_id: str, file_paths: list, db) -> dict:
+    context = ProjectContext(project_id=project_id, observability_context=ObservabilityContext())
+    provider = GeminiProvider()
+    
+    # Instantiate Services
+    visual_svc = VisualReasoningService(provider)
+    semantic_svc = SemanticMapperService(provider)
+    domain_svc = DomainModelingService(provider)
+    op_model_svc = OperatingModelService(provider)
+    arch_svc = ArchitectureService(provider)
+    workflow_svc = WorkflowInferenceService(provider)
+    db_svc = DBSchemaInferenceService(provider)
+    api_svc = APIInferenceService(provider)
+    rbac_svc = RBACModelingService(provider)
+    agile_svc = AgileGeneratorService(provider)
+    dep_svc = DependencyGraphService(provider)
+    complexity_svc = ComplexityAnalysisService(provider)
+    jira_svc = JiraExportService()
+    validation_svc = ReasoningValidationService(provider)
+    blueprint_svc = EnterpriseBlueprintService()
+
+    all_chunks = []
+    
+    # 1. OCR & Chunking
+    update_progress(project_id, "Running OCR & Chunking", 5)
+    for file_path in file_paths:
+        logger.info(f"Chunking: {file_path}")
+        image_data = chunk_image_for_analysis(file_path)
+        all_chunks.extend(image_data["chunks"])
+        
+        design_file = db.query(DesignFile).filter(
+            DesignFile.project_id == project_id, 
+            DesignFile.file_path == file_path
+        ).first()
+        if design_file:
+            design_file.file_metadata = image_data["metadata"]
+            db.commit()
+
+    # 2. Visual Reasoning
+    update_progress(project_id, "Visual Reasoning", 10)
+    context.visual_context = await visual_svc.analyze(all_chunks, context)
+
+    # 3. Semantic Mapping
+    update_progress(project_id, "Semantic Mapping", 15)
+    context.semantic_context = await semantic_svc.map_semantics(context)
+
+    # 4. Domain Modeling
+    update_progress(project_id, "Domain Modeling", 25)
+    context.domain_context = await domain_svc.model_domain(context)
+
+    # 5. Operating Model
+    update_progress(project_id, "Operating Model Inference", 30)
+    context.operating_model_context = await op_model_svc.infer(context)
+
+    # 6. Architecture
+    update_progress(project_id, "Architecture Reasoning", 40)
+    context.architecture_context = await arch_svc.infer(context)
+
+    # 7. Workflows
+    update_progress(project_id, "Workflow Inference", 45)
+    context.workflow_context = await workflow_svc.infer(context)
+
+    # 8. Database Schema
+    update_progress(project_id, "Database Schema Inference", 55)
+    context.db_schema_context = await db_svc.infer(context)
+
+    # 9. API Inference
+    update_progress(project_id, "API Inference", 60)
+    context.api_context = await api_svc.infer(context)
+
+    # 10. RBAC Modeling
+    update_progress(project_id, "RBAC & Permission Modeling", 65)
+    context.rbac_context = await rbac_svc.infer(context)
+
+    # 11. Agile Stories
+    update_progress(project_id, "Agile Story Generation", 75)
+    context.agile_context = await agile_svc.generate(context)
+
+    # 12. Dependencies
+    update_progress(project_id, "Dependency Graph Generation", 80)
+    context.dependency_context = await dep_svc.build(context)
+
+    # 13. Complexity & Risk
+    update_progress(project_id, "Complexity & Risk Analysis", 85)
+    context.complexity_context = await complexity_svc.analyze(context)
+
+    # 14. Jira Payload
+    update_progress(project_id, "Jira Payload Synthesis", 90)
+    context.jira_payload = jira_svc.synthesize(context)
+
+    # 15. Reasoning Validation
+    update_progress(project_id, "Reasoning Validation", 95)
+    await validation_svc.validate(context)
+
+    # 16. Synthesis
+    update_progress(project_id, "Blueprint Synthesis", 99)
+    blueprint = blueprint_svc.synthesize(context)
+
+    return blueprint.model_dump()
+
+@celery.task(name="app.worker.tasks.process_design_files")
+def process_design_files(project_id: str, file_paths: list):
+    db = SessionLocal()
+    try:
+        project = db.query(Project).filter(Project.id == project_id).first()
+        if not project:
+            return "Project not found"
+        
+        project.status = "processing"
+        db.commit()
+
+        update_progress(project_id, "Upload Complete", 2)
+
+        # Run async pipeline safely
+        blueprint_dump = asyncio.run(process_pipeline_async(project_id, file_paths, db))
+
+        # Store Final Blueprint
+        project.enterprise_blueprint = blueprint_dump
+        
+        # Legacy compat
+        if "agile_epic" in blueprint_dump and blueprint_dump["agile_epic"]:
+            artifact = AgileArtifact(
+                project_id=project_id,
+                epic_name=blueprint_dump["agile_epic"].get("epic_name", "Unknown Epic"),
+                stories=blueprint_dump["agile_epic"].get("stories", [])
+            )
+            db.add(artifact)
+
+        project.status = "completed"
+        db.commit()
+        
+        # Notify clients after the database transaction has successfully committed
+        update_progress(project_id, "Completed", 100)
+        
+        return "Success"
+    except Exception as e:
+        db.rollback()
+        project = db.query(Project).filter(Project.id == project_id).first()
+        if project:
+            project.status = "failed"
+            db.commit()
+        logger.error(f"Task failed: {e}", exc_info=True)
+        update_progress(project_id, "Completed", 100, error=str(e))
+        return str(e)
+    finally:
+        db.close()
+
+```

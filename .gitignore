@@ -1,0 +1,43 @@
+# Root .gitignore
+
+# --- Node / Frontend ---
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# --- Python / Backend ---
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+alembic/versions/*.pyc
+
+# --- Environment ---
+.env
+
+# --- OS / IDE ---
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- Project Specific ---
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/design2sprint.db
+backend/design2sprint.db-journal

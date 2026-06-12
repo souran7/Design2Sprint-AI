@@ -1,0 +1,9 @@
+# Event-Driven Architecture
+Use this pattern for systems requiring high decoupling, real-time data processing, or complex asynchronous workflows.
+Features:
+- Event producers and consumers decoupled via Event Bus (Kafka, RabbitMQ, EventBridge).
+- Fire-and-forget messaging.
+- Eventual consistency.
+
+Best for: Real-time analytics, complex multi-system workflows (e.g., Order Processing), IoT data ingestion.
+Worst for: Strict synchronous transactional systems (e.g., immediate banking transfers).
