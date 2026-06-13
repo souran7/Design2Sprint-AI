@@ -48,7 +48,12 @@ class GeminiProvider(BaseAIProvider):
     ) -> Optional[T]:
         
         # Override caller's low retry count to prevent failure during heavy rate limiting
-        retries = max(retries, 10)
+        if context.generation_mode == "Quick":
+            retries = 2
+        elif context.generation_mode == "Standard":
+            retries = 4
+        else:
+            retries = 6
         
         if not self.is_configured:
             logger.error("GEMINI_API_KEY missing. Cannot execute pipeline.")
