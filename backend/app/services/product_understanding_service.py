@@ -21,6 +21,12 @@ class ProductUnderstandingService:
         {classification_context}
 
         Infer the domain, core workflows, key features, and user personas.
+        Crucially, generate the 'ba_user_stories' acting as a Business Analyst. For each story:
+        - Identify the Persona.
+        - Write a classic agile story_statement ("As a user, I want to..., so that...").
+        - List specific business_rules (constraints, edge cases, validations).
+        - Write detailed acceptance_criteria in BDD format (Given, When, Then).
+        - List any out_of_scope items to prevent scope creep.
         """
         
         prompt_list = [prompt] + chunks

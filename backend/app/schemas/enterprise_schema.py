@@ -33,6 +33,14 @@ class DomainEntity(ScoredEntity):
     attributes: List[str]
     relationships: List[str]
 
+class BAUserStory(BaseModel):
+    story_name: str = Field(..., description="A short descriptive title for this user story")
+    persona: str = Field(..., description="The user persona for this story")
+    story_statement: str = Field(..., description="Agile story statement: As a [persona], I want to [action], so that [value]")
+    business_rules: List[str] = Field(..., description="Specific business logic rules, constraints, and edge cases derived from the design")
+    acceptance_criteria: List[str] = Field(..., description="Acceptance criteria in BDD format (Given, When, Then)")
+    out_of_scope: List[str] = Field(default=[], description="What is specifically not included in this feature")
+
 class UnifiedProductContext(BaseModel):
     classification: Optional[AppClassification] = None
     ui_components: List[UIComponent] = Field(default=[])
@@ -42,6 +50,7 @@ class UnifiedProductContext(BaseModel):
     business_capabilities: List[str] = Field(default=[])
     product_summary: str = ""
     initial_complexity_signals: List[str] = Field(default=[])
+    ba_user_stories: List[BAUserStory] = Field(default=[])
 
 # --- 2. Solution Sizing Context (Deterministic Stage 2) ---
 class FeatureComplexity(BaseModel):

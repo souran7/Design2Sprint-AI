@@ -27,6 +27,14 @@ def check_cancellation(project_id: str):
         logger.warning(f"Pipeline {project_id} canceled by user. Aborting.")
         raise PipelineCanceledException("Pipeline canceled by user")
 
+async def cancel_watcher(project_id: str, main_task: asyncio.Task):
+    while not main_task.done():
+        if redis_client and redis_client.get(f"cancel:{project_id}"):
+            logger.warning(f"Cancel watcher detected cancel flag for {project_id}. Cancelling main task.")
+            main_task.cancel()
+            break
+        await asyncio.sleep(1)
+
 async def process_pipeline_async(project_id: str, generation_mode: str, file_paths: list, db) -> dict:
     context = ProjectContext(
         project_id=project_id, 
@@ -126,7 +134,15 @@ def process_design_files(project_id: str, file_paths: list):
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
 
-        blueprint_dump = loop.run_until_complete(process_pipeline_async(project_id, generation_mode, file_paths, db))
+        async def run_with_watcher():
+            main_task = asyncio.create_task(process_pipeline_async(project_id, generation_mode, file_paths, db))
+            asyncio.create_task(cancel_watcher(project_id, main_task))
+            try:
+                return await main_task
+            except asyncio.CancelledError:
+                raise PipelineCanceledException("Pipeline canceled by user")
+
+        blueprint_dump = loop.run_until_complete(run_with_watcher())
 
         # Store Final Blueprint
         project.enterprise_blueprint = blueprint_dump

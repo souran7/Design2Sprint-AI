@@ -20,7 +20,7 @@ interface ProjectStatus { project_id: string; status: string; progress: number; 
 
 interface Project { id: string; name: string; status: string; created_at: string; enterprise_blueprint?: any; generation_mode?: string; }
 
-const TABS = ["Overview", "Architecture", "Domain & DB", "APIs & Auth", "Workflows", "Stories & Jira", "Risks & Complexity", "Observability"];
+const TABS = ["Overview", "BA User Stories", "Architecture", "Domain & DB", "APIs & Auth", "Workflows", "Stories & Jira", "Risks & Complexity", "Observability"];
 
 export default function ProjectPage() {
   const params = useParams();
@@ -333,6 +333,69 @@ export default function ProjectPage() {
                       </ul>
                     </div>
                   </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* BA USER STORIES TAB */}
+          {activeTab === "BA User Stories" && (
+            <div className="space-y-8 animate-in fade-in">
+              <h2 className="text-3xl font-extrabold flex items-center"><Users className="mr-3 text-primary w-8 h-8"/> Business Analyst User Stories</h2>
+              {!unifiedProduct?.ba_user_stories || unifiedProduct.ba_user_stories.length === 0 ? <p className="text-muted-foreground">No user stories generated.</p> : (
+                <div className="space-y-8">
+                  {unifiedProduct.ba_user_stories.map((story: any, i: number) => (
+                    <div key={i} className="bg-card border border-border p-8 rounded-2xl shadow-xl">
+                      <div className="flex items-center space-x-4 mb-6">
+                        <div className="bg-primary/20 p-3 rounded-full"><Users className="text-primary w-6 h-6"/></div>
+                        <div>
+                          <h3 className="text-2xl font-bold">{story.story_name}</h3>
+                          <p className="text-muted-foreground font-semibold">Persona: {story.persona}</p>
+                        </div>
+                      </div>
+                      <div className="bg-secondary/40 p-6 rounded-xl border border-border mb-6">
+                        <h4 className="text-sm uppercase text-muted-foreground font-bold mb-2 tracking-wider">User Story Statement</h4>
+                        <p className="text-lg font-medium text-foreground italic">"{story.story_statement}"</p>
+                      </div>
+                      
+                      <div className="grid md:grid-cols-2 gap-8 mb-6">
+                        <div>
+                          <h4 className="text-sm uppercase text-muted-foreground font-bold mb-4 tracking-wider flex items-center"><ShieldAlert className="w-4 h-4 mr-2"/> Business Rules</h4>
+                          <ul className="space-y-3">
+                            {story.business_rules?.map((rule: string, j: number) => (
+                              <li key={j} className="flex items-start text-sm">
+                                <div className="bg-orange-500/20 text-orange-500 w-5 h-5 rounded-full flex items-center justify-center text-xs shrink-0 mt-0.5 mr-3">!</div>
+                                <span className="text-foreground/90">{rule}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <h4 className="text-sm uppercase text-muted-foreground font-bold mb-4 tracking-wider flex items-center"><CheckCircle className="w-4 h-4 mr-2"/> Acceptance Criteria (BDD)</h4>
+                          <div className="space-y-3">
+                            {story.acceptance_criteria?.map((ac: string, j: number) => (
+                              <div key={j} className="bg-secondary/50 p-3 rounded-lg border border-border text-sm font-mono text-foreground/90">
+                                {ac}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {story.out_of_scope && story.out_of_scope.length > 0 && (
+                        <div className="pt-6 border-t border-border">
+                          <h4 className="text-sm uppercase text-muted-foreground font-bold mb-3 tracking-wider flex items-center"><XCircle className="w-4 h-4 mr-2 text-red-500"/> Out of Scope</h4>
+                          <div className="flex flex-wrap gap-2">
+                            {story.out_of_scope.map((item: string, j: number) => (
+                              <span key={j} className="px-3 py-1 bg-red-500/10 text-red-400 border border-red-500/20 rounded-full text-xs font-semibold">
+                                {item}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

@@ -70,15 +70,13 @@ def cancel_project(project_id: UUID, db: Session = Depends(get_db)):
         return {"message": "Project already finished"}
 
     if redis_client:
-        # Set a cancellation flag that tasks can check synchronously
+        # Set a cancellation flag that the async watcher task will detect and cancel gracefully
         redis_client.setex(f"cancel:{project_id}", 86400, "1")
         
-        task_id = redis_client.get(f"task:{project_id}")
-        if task_id:
-            # Revoke the task, terminating if it's already running
-            celery.control.revoke(task_id, terminate=True, signal='SIGKILL')
-            redis_client.delete(f"task:{project_id}")
-    
+        # We NO LONGER call celery.control.revoke(terminate=True) here.
+        # On Windows solo pools, SIGKILL triggers a worker shutdown (Warm/Cold shutdown)
+        # which breaks the entire Celery process. The cancel_watcher in tasks.py handles it cleanly.
+        
     project.status = "failed"
     db.commit()
     
