@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useMemo } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import axios from 'axios';
 import { 
   Loader2, CheckCircle, XCircle, Download, FileJson, 
@@ -29,6 +29,8 @@ export default function ProjectPage() {
   const [status, setStatus] = useState<ProjectStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState(TABS[0]);
+  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
+  const router = useRouter();
 
   // Setup SSE
   useEffect(() => {
@@ -63,16 +65,19 @@ export default function ProjectPage() {
     }
   };
 
-  const handleCancel = async () => {
-    if (confirm("Are you sure you want to cancel the pipeline?")) {
-      try {
-        await axios.post(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/project/${id}/cancel`);
-        setError("Pipeline was canceled by the user.");
-      } catch (err: any) {
-        console.error("Failed to cancel pipeline", err);
-        alert("Failed to cancel pipeline. It may have already completed or failed.");
-      }
+  const confirmCancel = async () => {
+    setIsCancelModalOpen(false);
+    try {
+      await axios.post(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/project/${id}/cancel`);
+      router.push('/');
+    } catch (err: any) {
+      console.error("Failed to cancel pipeline", err);
+      router.push('/'); // Still route back to home even if backend errors, user wants to leave.
     }
+  };
+
+  const handleCancel = () => {
+    setIsCancelModalOpen(true);
   };
 
   const handleExportJSON = () => {
@@ -195,6 +200,18 @@ export default function ProjectPage() {
 
   if (!project && (!status || status.progress < 100)) return (
     <div className="min-h-screen bg-background flex flex-col items-center justify-center p-4">
+      {isCancelModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-card border border-border p-8 rounded-2xl max-w-sm w-full shadow-2xl animate-in zoom-in-95">
+            <h3 className="text-2xl font-bold mb-3 text-foreground flex items-center"><XCircle className="w-6 h-6 mr-2 text-destructive"/> Abort Pipeline?</h3>
+            <p className="text-muted-foreground mb-8 text-sm">Are you sure you want to cancel AI generation? All unsaved progress for this project will be lost.</p>
+            <div className="flex justify-end space-x-3">
+              <button onClick={() => setIsCancelModalOpen(false)} className="px-4 py-2 rounded-lg bg-secondary text-secondary-foreground hover:bg-secondary/80 text-sm font-semibold transition-colors">Resume</button>
+              <button onClick={confirmCancel} className="px-4 py-2 bg-destructive text-destructive-foreground rounded-lg text-sm font-semibold hover:bg-destructive/90 transition-colors">Yes, Abort</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="w-full max-w-3xl space-y-12">
         <h1 className="text-4xl font-extrabold tracking-tight text-center">Engineering Pipeline Running</h1>
         <div className="bg-card border border-border rounded-2xl p-8 shadow-xl">

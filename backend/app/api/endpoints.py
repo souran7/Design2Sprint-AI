@@ -70,6 +70,9 @@ def cancel_project(project_id: UUID, db: Session = Depends(get_db)):
         return {"message": "Project already finished"}
 
     if redis_client:
+        # Set a cancellation flag that tasks can check synchronously
+        redis_client.setex(f"cancel:{project_id}", 86400, "1")
+        
         task_id = redis_client.get(f"task:{project_id}")
         if task_id:
             # Revoke the task, terminating if it's already running
